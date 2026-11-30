@@ -1,6 +1,5 @@
 # dsh-codeatlas
 
-[![tests](https://github.com/Yang-JinJiang/dsh-codeatlas/actions/workflows/tests.yml/badge.svg)](https://github.com/Yang-JinJiang/dsh-codeatlas/actions/workflows/tests.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)]()
 
@@ -364,14 +363,7 @@ python test_scale.py    # 大规模下的可用性（构建耗时、渲染裁剪
 - `test_scale.py` 会真的生成 2000 节点仓库并构建，验证 HTML 在真实规模下
   仍然裁剪到可读范围、结论仍然是人话。
 
-### CI
-
-`.github/workflows/tests.yml` 在 **Python 3.9 / 3.11 / 3.13 × Ubuntu / Windows**
-六种组合上跑全部五套。
-
-矩阵里保留 3.9 是因为 README 声称支持——**声称支持就要真的测**。
-CI 也刻意不安装任何第三方依赖：这个工具卖点之一就是零依赖，
-如果哪天 CI 因为缺包失败，说明有人引入了依赖，应该被发现。
+全部测试不依赖任何第三方包，本地直接跑即可。
 
 ---
 

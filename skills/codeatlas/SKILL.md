@@ -286,11 +286,10 @@ python -m codeatlas change D:\项目 --base-ref origin/main
 
 另外引擎会自己读 `application.yml` 里的 `server.servlet.context-path`，以及唯一能确定的 `axios.create({ baseURL })`。前缀超过 3 套就不再自动套，避免错配。
 
-CI 里建议：
+`gate` 命令可以接进任何自动化：高风险超过上限就非零退出。
 
 ```sh
 python -m codeatlas snapshot . base
-# 在 PR 上
 python -m codeatlas gate . --base-snapshot base
 ```
 
