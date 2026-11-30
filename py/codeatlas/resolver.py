@@ -29,8 +29,9 @@ from .scanner import Repo
 # ---------------------------------------------------------------- 路由索引
 
 class RouteIndex:
-    def __init__(self, graph: Graph) -> None:
+    def __init__(self, graph: Graph, extra_prefixes: tuple[str, ...] = ()) -> None:
         self.graph = graph
+        self.extra_prefixes = extra_prefixes
         # 归一化路径 -> [(verb, node_id, 原始路径)]
         self.by_template: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
         for n in graph.nodes.values():
@@ -45,7 +46,7 @@ class RouteIndex:
         """返回 (node_id, 说明)。歧义或未命中返回 (None, 原因)。"""
         verb = (verb or "GET").upper()
         cands: list[tuple[str, str, str]] = []
-        for variant in path_variants(normalize_path(path)):
+        for variant in path_variants(normalize_path(path), self.extra_prefixes):
             cands.extend(self.by_template.get(variant, []))
         if not cands:
             # 退一步：允许前端比后端多出 /api 之类的前缀
@@ -85,8 +86,9 @@ def resolve(
     endpoints: list[FrontEndpoint],
     lowcode_pending: list[dict],
     lowcode_stats: dict,
+    extra_prefixes: tuple[str, ...] = (),
 ) -> dict:
-    idx = RouteIndex(graph)
+    idx = RouteIndex(graph, extra_prefixes)
     matched = 0
     refused = 0
 

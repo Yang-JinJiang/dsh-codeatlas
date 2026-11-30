@@ -101,6 +101,12 @@ def main(argv: list[str] | None = None) -> int:
     ch.add_argument("--json", action="store_true", help="输出 JSON 而不是 Markdown")
     ch.add_argument("-o", "--out", default=None)
 
+    gate = sub.add_parser("gate", help="CI 门禁：高风险超过上限就失败")
+    gate.add_argument("repo")
+    gate.add_argument("--base-snapshot", required=True)
+    gate.add_argument("--max-high", type=int, default=0)
+    gate.add_argument("-o", "--out", default=None)
+
     args = ap.parse_args(argv)
 
     if args.cmd in ("build", "open"):
@@ -212,10 +218,40 @@ def main(argv: list[str] | None = None) -> int:
         print(f"之后可用 --base-snapshot {args.label or 'current'} 对比")
         return 0
 
+    if args.cmd == "gate":
+        return _cmd_gate(args)
+
     if args.cmd == "change":
         return _cmd_change(args)
 
     return 2
+
+
+def _cmd_gate(args) -> int:
+    """给 CI 用：对比基线，高风险条数超过上限就非零退出。"""
+    import contextlib
+    import io
+
+    buf = io.StringIO()
+    args.base_ref = None
+    args.uncommitted = False
+    args.json = True
+    with contextlib.redirect_stdout(buf):
+        rc = _cmd_change(args)
+    text = buf.getvalue()
+    if rc != 0 and not text.strip().startswith("{"):
+        print(text)
+        return rc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        print(text)
+        return rc or 1
+    high = [r for r in data.get("risks", []) if r.get("level") == "high"]
+    print(f"高风险 {len(high)}（上限 {args.max_high}）")
+    for r in high:
+        print(f"- {r.get('why')}")
+    return 1 if len(high) > args.max_high else 0
 
 
 def _cmd_change(args) -> int:

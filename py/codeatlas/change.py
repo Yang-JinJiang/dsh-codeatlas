@@ -724,7 +724,14 @@ def assess_risk(diff: dict, chains: dict, cur: Graph, base: Graph) -> list[dict]
                 "evidence": [],
             })
 
-    return risks
+    seen: set[str] = set()
+    uniq: list[dict] = []
+    for r in risks:
+        if r["why"] in seen:
+            continue
+        seen.add(r["why"])
+        uniq.append(r)
+    return uniq
 
 
 # ---------------------------------------------------------------- 报告

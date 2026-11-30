@@ -1,6 +1,6 @@
 {
   "name": "dsh-codeatlas",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "把代码仓的跨层链路（前台/后台/低码/数据表）变成可读的图、可查的工具和可推理的本体",
   "type": "module",
   "main": "lib/index.js",

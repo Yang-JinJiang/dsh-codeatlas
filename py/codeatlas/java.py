@@ -192,6 +192,7 @@ class JavaClass:
     methods: list[JavaMethod] = field(default_factory=list)
     extends: str = ""
     implements: list[str] = field(default_factory=list)
+    ctors: list[list[tuple[str, str]]] = field(default_factory=list)
     src: str = ""      # 源文件全文，用于把方法体内的偏移换算成行号
 
     def ann(self, name: str) -> str | None:
@@ -227,9 +228,11 @@ class JavaParser:
             self._parse_file(sf)
         self._emit_type_nodes()
         self._emit_injections()
+        self.context_prefix = self._context_prefix()
         self._emit_routes()
         self._emit_call_edges()
         self._emit_sql_edges()
+        self.outbound = self._emit_feign()
 
     # -- 单文件 ----------------------------------------------------------
     def _parse_file(self, sf: SourceFile) -> None:
@@ -364,6 +367,10 @@ class JavaParser:
             return
 
         is_method_shape = "(" in stripped.split("=")[0]
+        ctor = re.match(rf"^{re.escape(cls.name)}\s*\((.*)\)\s*$", stripped, re.S)
+        if ctor:
+            cls.ctors.append(self._parse_params(ctor.group(1)))
+            return
         if is_method_shape:
             mm = _METHOD_SIG_RE.match(stripped)
             if not mm:
@@ -522,6 +529,101 @@ class JavaParser:
                     attrs={"field": fname},
                     evidence=[Evidence(cls.file, cls.line, "field-annotation", f"{fname}: {ftype}")],
                 )
+            # 构造器注入：Spring 4.3 起单构造器不必写 Autowired，企业项目里这是主流写法。
+            for params in cls.ctors:
+                for ptype, pname in params:
+                    self._link_inject(cls, ptype, prefer, "constructor", pname)
+            if cls.has_ann("RequiredArgsConstructor", "AllArgsConstructor"):
+                for fname, ftype in cls.fields.items():
+                    self._link_inject(cls, ftype, prefer, "lombok-ctor", fname)
+
+    def _link_inject(self, cls: JavaClass, ftype: str, prefer: str, rule: str, name: str) -> None:
+        target = self.resolve_type(ftype, prefer)
+        if target is None:
+            return
+        impl = self.impl_of(target)
+        if impl is None:
+            return
+        dst = self.graph.get(f"java:Type:{impl}")
+        if dst is None:
+            return
+        self.graph.link(
+            cls.id, dst.id, EDGE_INJECTS, confidence=CONF_STRONG,
+            attrs={"via": rule, "name": name},
+            evidence=[Evidence(cls.file, cls.line, rule, f"{name}: {ftype}")],
+        )
+
+    def _context_prefix(self) -> str:
+        """Spring 的 server.servlet.context-path。网关或统一前缀不补上，前后端永远对不上。"""
+        found: list[str] = []
+        for sf in self.repo.files:
+            if not sf.rel.endswith((".yml", ".yaml", ".properties")):
+                continue
+            for m in re.finditer(
+                r"context-path\s*[:=]\s*['\"]?(/[^'\"\s#]+)", sf.text
+            ):
+                found.append(m.group(1).rstrip("/"))
+            for m in re.finditer(
+                r"servlet\.context-path\s*=\s*(/[^\s#]+)", sf.text
+            ):
+                found.append(m.group(1).rstrip("/"))
+        uniq = sorted(set(found))
+        if len(uniq) == 1:
+            return uniq[0]
+        if len(uniq) > 1:
+            self.graph.unresolved.append({
+                "src": "config",
+                "dst": ",".join(uniq),
+                "kind": "context-path",
+                "reason": "发现多个 context-path，拒绝猜测该用哪一个",
+            })
+        return ""
+
+    def _emit_feign(self) -> list:
+        """Feign 接口是企业项目里另一类前端：它不在浏览器里，但同样是跨服务调用。"""
+        from .frontend import FrontEndpoint, normalize_path
+
+        out: list[FrontEndpoint] = []
+        for cls in self.classes.values():
+            raw = cls.ann("FeignClient")
+            if raw is None:
+                continue
+            base = _mapping_paths(raw) or [""]
+            for m in cls.methods:
+                verb, args = "GET", None
+                for ann_name, v in (
+                    ("GetMapping", "GET"), ("PostMapping", "POST"),
+                    ("PutMapping", "PUT"), ("DeleteMapping", "DELETE"),
+                    ("RequestMapping", "ANY"),
+                ):
+                    args = m.ann(ann_name)
+                    if args is not None:
+                        verb = v
+                        if ann_name == "RequestMapping":
+                            vm = re.search(r"method\s*=\s*(?:RequestMethod\.)?(\w+)", args)
+                            verb = vm.group(1) if vm else "ANY"
+                        break
+                if args is None:
+                    continue
+                for sub in _mapping_paths(args) or [""]:
+                    for b in base:
+                        path = _join_path(self.context_prefix, _join_path(b, sub))
+                        tpl = normalize_path(path)
+                        api_id = f"api:{cls.file}::{verb} {tpl}"
+                        self.graph.ensure(
+                            api_id, "api_call", f"{verb} {path}",
+                            file=cls.file, line=m.line,
+                            attrs={"method": verb, "path": path, "template": tpl, "via": "feign"},
+                        )
+                        self.graph.link(
+                            cls.id, api_id, "contains", confidence=CONF_EXACT,
+                            evidence=[Evidence(cls.file, m.line, "feign", path)],
+                        )
+                        out.append(FrontEndpoint(
+                            file=cls.file, line=m.line, raw_path=path, method=verb,
+                            template_path=tpl, rule="feign",
+                        ))
+        return out
 
     def _emit_routes(self) -> None:
         for cls in self.classes.values():
@@ -541,7 +643,7 @@ class JavaParser:
                         continue
                     for sub in _mapping_paths(args) or [""]:
                         for b in base:
-                            path = _join_path(b, sub)
+                            path = _join_path(self.context_prefix, _join_path(b, sub))
                             rid = f"route:{verb} {path}"
                             self.graph.ensure(
                                 rid, KIND_ROUTE, f"{verb} {path}",
@@ -564,7 +666,7 @@ class JavaParser:
                     if verb_m:
                         for sub in _mapping_paths(args) or [""]:
                             for b in base:
-                                path = _join_path(b, sub)
+                                path = _join_path(self.context_prefix, _join_path(b, sub))
                                 rid = f"route:{verb_m.group(1)} {path}"
                                 self.graph.ensure(
                                     rid, KIND_ROUTE, f"{verb_m.group(1)} {path}",

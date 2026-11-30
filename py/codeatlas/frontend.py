@@ -95,21 +95,33 @@ def normalize_path(path: str) -> str:
     return p or "/"
 
 
-def path_variants(p: str) -> list[str]:
-    """一个路径的等价写法：原样 + 去掉各层 API 前缀。"""
+def path_variants(p: str, extra: tuple[str, ...] = ()) -> list[str]:
+    """一个路径的等价写法：原样 + 去掉各层 API 前缀 + 配置里的网关前缀。"""
     out = [p]
-    for pre in API_PREFIXES:
+    for pre in API_PREFIXES + extra:
+        if not pre or pre == "/":
+            continue
         if p == pre:
             out.append("/")
         elif p.startswith(pre + "/"):
             out.append(p[len(pre):])
-    return out
+        elif p.startswith("/"):
+            out.append(pre.rstrip("/") + p)
+    # 去重保序
+    seen: set[str] = set()
+    uniq = []
+    for item in out:
+        if item not in seen:
+            seen.add(item)
+            uniq.append(item)
+    return uniq
 
 
 class FrontendParser:
-    def __init__(self, repo: Repo, graph: Graph) -> None:
+    def __init__(self, repo: Repo, graph: Graph, extra_prefixes: tuple[str, ...] = ()) -> None:
         self.repo = repo
         self.graph = graph
+        self.extra_prefixes = extra_prefixes
         self.endpoints: list[FrontEndpoint] = []
         self.file_nodes: dict[str, str] = {}       # rel -> node id
 
@@ -118,6 +130,7 @@ class FrontendParser:
             self._parse_file(sf)
         self._emit_imports()
         self._emit_renders()
+        self._emit_vue_router()
         self.link_calls()
 
     def _parse_file(self, sf: SourceFile) -> None:
@@ -297,6 +310,38 @@ class FrontendParser:
                     src_id, dst_id, EDGE_IMPORTS, confidence=CONF_EXACT,
                     evidence=[Evidence(sf.rel, sf.line_of(m.start()), "es-import", spec)],
                 )
+
+    def _emit_vue_router(self) -> None:
+        """路由表把 URL 和页面绑在一起。没有这一步，新人知道有个 .vue，不知道它在哪个地址。"""
+        rx = re.compile(
+            r"""path\s*:\s*['"]([^'"]+)['"][\s\S]{0,600}?import\(\s*['"]([^'"]+)['"]"""
+        )
+        for sf in self.repo.by_lang("js", "ts"):
+            if "import(" not in sf.text:
+                continue
+            for m in rx.finditer(sf.text):
+                route, spec = m.group(1), m.group(2)
+                if not (spec.startswith(".") or spec.startswith("@") or spec.startswith("~")):
+                    continue
+                dst = None
+                for base in _alias_candidates(sf.rel, spec):
+                    for cand in candidate_rels(base):
+                        if cand in self.file_nodes:
+                            dst = self.file_nodes[cand]
+                            break
+                    if dst:
+                        break
+                node = self.graph.get(dst) if dst else None
+                if node is None:
+                    continue
+                routes = node.attrs.get("routes")
+                if not isinstance(routes, list):
+                    routes = []
+                if route not in routes:
+                    routes.append(route)
+                node.attrs["routes"] = routes
+                node.attrs["route"] = routes[0]
+                node.evidence.append(Evidence(sf.rel, sf.line_of(m.start()), "vue-router", route))
 
     def _emit_renders(self) -> None:
         """Vue/JSX 里用到的组件标签 -> renders 边。"""

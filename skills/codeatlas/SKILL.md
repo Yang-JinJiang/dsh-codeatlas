@@ -272,6 +272,29 @@ python -m codeatlas change D:\项目 --base-ref origin/main
 
 配好之后，`codeatlas_unresolved` 里与低码相关的项应该显著减少。如果没减少，说明路径写错了——这时候要改描述文件，不是放宽阈值。
 
+## 企业项目约定：`codeatlas.json`
+
+放在仓库根，不用改代码：
+
+```json
+{
+  "apiPrefixes": ["/prod-api"],
+  "ignore": ["generated", "target"]
+}
+```
+
+另外引擎会自己读 `application.yml` 里的 `server.servlet.context-path`，以及唯一能确定的 `axios.create({ baseURL })`。前缀超过 3 套就不再自动套，避免错配。
+
+CI 里建议：
+
+```sh
+python -m codeatlas snapshot . base
+# 在 PR 上
+python -m codeatlas gate . --base-snapshot base
+```
+
+高风险超过 0 就失败。这是把“改完不知道影响谁”变成合并条件。
+
 ---
 
 ## 六、常见误区

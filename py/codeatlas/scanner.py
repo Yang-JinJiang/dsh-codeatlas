@@ -27,6 +27,7 @@ LANG_EXT = {
     "sql": {".sql"},
     "xml": {".xml"},
     "json": {".json"},
+    "config": {".yml", ".yaml", ".properties"},
 }
 
 

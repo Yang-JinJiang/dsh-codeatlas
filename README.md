@@ -128,7 +128,16 @@ python -m codeatlas snapshot /path/to/repo before
 python -m codeatlas change   /path/to/repo --base-snapshot before
 python -m codeatlas change   /path/to/repo --base-ref origin/main
 python -m codeatlas change   /path/to/repo --base-snapshot before --json
+python -m codeatlas gate    /path/to/repo --base-snapshot before
 ```
+
+仓库根可以放 `codeatlas.json`：
+
+```json
+{ "apiPrefixes": ["/prod-api"], "ignore": ["generated"] }
+```
+
+`server.servlet.context-path` 和唯一的 axios `baseURL` 会自动加进匹配。构造器注入、Lombok 的 `RequiredArgsConstructor`、Feign 接口、Vue `import()` 路由也会进图。
 
 ---
 

@@ -3,7 +3,7 @@
 零第三方依赖，只需要 Python 3.9+。
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .model import Graph  # noqa: F401
 from .pipeline import BuildResult, build, load_cached, write_outputs  # noqa: F401

@@ -57,6 +57,12 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: python test_bypass.py
 
+      - name: 企业形态（前缀、路由、门禁）
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_enterprise.py
+
       - name: 生成大规模测试仓
         working-directory: tests
         env:

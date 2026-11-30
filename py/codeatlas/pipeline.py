@@ -15,12 +15,12 @@ from .frontend import FrontendParser
 from .java import JavaParser, parse_mybatis_xml
 from .model import Graph
 from .resolver import resolve
+from .config import load_config
 from .scanner import Repo
 from .scale import choose_zoom, overview_numbers
 
 # 解析逻辑变化时必须递增，否则旧缓存会被误用。
-# 这是纯静态分析工具，没有可靠的"逻辑变了"信号，只能手工维护。
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 
 
 @dataclass
@@ -52,20 +52,51 @@ def _fmt_langs(d: dict) -> str:
     return ", ".join(f"{k} {v}" for k, v in d.items()) or "无"
 
 
+def _api_prefixes(cfg: dict, repo: Repo) -> list[str]:
+    """配置里写的前缀，加上仓库里唯一能确定的 axios baseURL。
+
+    前缀太多就不自动采用：多套 baseURL 同时套上去会把不该匹配的接口配上。
+    """
+    out: list[str] = []
+    for item in cfg.get("apiPrefixes") or []:
+        if isinstance(item, str) and item.startswith("/"):
+            out.append(item.rstrip("/") or "/")
+    found: list[str] = []
+    rx = __import__("re").compile(r"""baseURL\s*:\s*['"](/[^'"]+)['"]""")
+    for sf in repo.by_lang("js", "ts", "vue", "tsx"):
+        for m in rx.finditer(sf.text):
+            p = m.group(1).rstrip("/")
+            if p and p != "/":
+                found.append(p)
+    uniq = sorted(set(found))
+    if len(uniq) <= 3:
+        out.extend(uniq)
+    return list(dict.fromkeys(out))
+
+
 def build(root: str, out_dir: str | None = None, ignores: set[str] | None = None, quiet: bool = True) -> BuildResult:
     t0 = time.time()
-    repo = Repo(root, ignores=ignores).scan()
+    cfg = load_config(root)
+    extra_ignores = set(cfg.get("ignore") or [])
+    repo = Repo(root, ignores=(ignores or set()) | extra_ignores).scan()
     graph = Graph()
+
+    prefixes = _api_prefixes(cfg, repo)
 
     jp = JavaParser(repo, graph)
     jp.parse()
     parse_mybatis_xml(repo, graph, jp)
 
-    fp = FrontendParser(repo, graph)
+    fp = FrontendParser(repo, graph, extra_prefixes=tuple(prefixes))
     fp.parse()
+    fp.endpoints.extend(getattr(jp, "outbound", []) or [])
 
     lc_stats = lowcode.parse_lowcode(repo, graph)
-    rs = resolve(repo, graph, fp.endpoints, lc_stats.get("pending_api_bindings", []), lc_stats)
+    rs = resolve(
+        repo, graph, fp.endpoints,
+        lc_stats.get("pending_api_bindings", []), lc_stats,
+        extra_prefixes=tuple(prefixes),
+    )
 
     meta = {
         "root": root,
@@ -77,6 +108,8 @@ def build(root: str, out_dir: str | None = None, ignores: set[str] | None = None
         "lowcode_note": lc_stats.get("note", ""),
         "lowcode_adapters": lc_stats.get("adapters_loaded", []),
         "lowcode_files": lc_stats.get("files_recognized", 0),
+        "api_prefixes": prefixes,
+        "config_error": cfg.get("_error", ""),
     }
     # 未解析列表里去掉"待匹配"的内部条目，保持对外干净
     graph.unresolved = [u for u in graph.unresolved if "_pending_api" not in u]

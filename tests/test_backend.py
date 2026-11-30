@@ -50,6 +50,10 @@ def main():
     check(ctrl_call, "Controller 调用直接落到实现类（穿透了 UserService 接口）")
     if ctrl_call:
         check(ctrl_call[0]["confidence"] >= 0.85, "穿透边置信度足够高")
+    injects = [e for e in edges if e["kind"] == "injects"
+               and e["src"].endswith("UserController")
+               and "UserServiceImpl" in e["dst"]]
+    check(injects, "构造器注入被识别（没有 @Autowired 也要连上）")
 
     print("\n== XML Mapper ==")
     xml_reads = [e for e in edges
