@@ -1,0 +1,70 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  # 允许手动触发，便于验证
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: py${{ matrix.python }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # 引擎声明只需 Python 3.9+，这里真的测一遍，不靠声称
+        python: ["3.9", "3.11", "3.13"]
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Show version
+        run: python --version
+
+      # 刻意不装任何第三方依赖：这个工具的卖点之一就是零依赖。
+      # 如果某天 CI 因为缺包而失败，说明有人引入了依赖，应当被发现。
+
+      - name: 端到端（MCP 协议 + 工具 + 产物）
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_e2e.py
+
+      - name: 后端解析（接口/实现穿透 + XML mapper）
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_backend.py
+
+      - name: 变更影响分析
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_change.py
+
+      - name: 跨层绕过判定
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_bypass.py
+
+      - name: 生成大规模测试仓
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python make_bigrepo.py
+
+      - name: 大规模可用性
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_scale.py

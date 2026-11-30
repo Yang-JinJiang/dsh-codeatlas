@@ -1,5 +1,9 @@
 # dsh-codeatlas
 
+[![tests](https://github.com/Yang-JinJiang/dsh-codeatlas/actions/workflows/tests.yml/badge.svg)](https://github.com/Yang-JinJiang/dsh-codeatlas/actions/workflows/tests.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![python: 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)]()
+
 把代码仓的**跨层链路**和**变更影响**变成四样东西：
 
 | 产物 | 给谁 | 用途 |
@@ -339,6 +343,43 @@ python test_scale.py    # 大规模下的可用性（构建耗时、渲染裁剪
   专门防止"只看两跳"这个 bug 复发。
 - `test_scale.py` 会真的生成 2000 节点仓库并构建，验证 HTML 在真实规模下
   仍然裁剪到可读范围、结论仍然是人话。
+
+### CI
+
+`.github/workflows/tests.yml` 在 **Python 3.9 / 3.11 / 3.13 × Ubuntu / Windows**
+六种组合上跑全部五套。
+
+矩阵里保留 3.9 是因为 README 声称支持——**声称支持就要真的测**。
+CI 也刻意不安装任何第三方依赖：这个工具卖点之一就是零依赖，
+如果哪天 CI 因为缺包失败，说明有人引入了依赖，应该被发现。
+
+---
+
+## 目录结构
+
+```
+dsh-codeatlas/
+├── py/codeatlas/          分析引擎（零第三方依赖）
+│   ├── model.py           图模型：节点、边、证据、置信度
+│   ├── scanner.py         文件扫描与忽略规则
+│   ├── java.py            Java/Spring 解析（含接口穿透、MyBatis XML）
+│   ├── frontend.py        Vue/TS 解析（含别名导入、函数级关联）
+│   ├── lowcode.py         低代码适配（声明式描述文件）
+│   ├── resolver.py        跨层匹配：前端请求 ↔ 后端路由
+│   ├── trace.py           链路追踪、Mermaid 导出
+│   ├── change.py          变更影响分析、绕过中间层检出
+│   ├── ontology.py        本体生成（JSON-LD / Turtle）
+│   ├── scale.py           大规模可读性：语义缩放、聚合、结论生成
+│   ├── tour.py            故事模式：自动生成 6~8 步导览
+│   ├── view.py            自包含 HTML 视图
+│   ├── mcp.py             MCP 服务器（stdio，零依赖）
+│   └── pipeline.py        编排：扫描 → 解析 → 匹配 → 落盘
+├── lib/                   DSH 插件（宿主侧工具 + 浏览器侧组件）
+├── skills/codeatlas/      Skill：约束 agent 的做事方法
+└── tests/                 5 套端到端回归 + 2 个 fixture + 大规模生成器
+```
+
+<!-- 目录结构由人工维护。增删模块时请同步更新，否则 README 会骗人。 -->
 
 ---
 
