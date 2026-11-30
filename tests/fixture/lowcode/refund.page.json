@@ -1,0 +1,43 @@
+{
+  "platform": "acme-internal-lc",
+  "version": 1,
+  "pages": [
+    {
+      "key": "order_refund_apply",
+      "title": "退款申请",
+      "route": "/lowcode/refund",
+      "children": [
+        {
+          "field": "orderId",
+          "binding": { "tableName": "t_order", "column": "id" }
+        },
+        {
+          "field": "amount",
+          "binding": { "tableName": "t_order", "column": "amount" }
+        }
+      ],
+      "actions": [
+        {
+          "id": "submit_refund",
+          "label": "提交退款",
+          "request": { "url": "/api/refund/apply", "method": "post" }
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "key": "refund_approve",
+      "name": "退款审批流",
+      "nodes": [
+        { "name": "发起审批", "type": "start" },
+        { "name": "财务复核", "type": "approval" },
+        {
+          "name": "写回订单状态",
+          "type": "service",
+          "props": { "url": "/api/order/cancel", "table": "t_order" }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+# 把 dsh-codeatlas 挂进 profile。
+# 后应用的层可以按 id 覆盖这一行，所以这里给的是"大多数人会保留"的默认值。
+- insert:
+    - id: codeatlas
+      name: 'dsh-codeatlas'
+      config:
+        # 默认分析目标。留空则每次由工具参数里的 path 指定。
+        repoRoot: ''
+        # Python 解释器绝对路径。留空则依次尝试 python3 / python。
+        pythonPath: ''
+        # 缓存目录名，放在被分析仓库根目录下。
+        cacheDir: '.codeatlas'

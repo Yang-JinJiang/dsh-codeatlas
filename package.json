@@ -1,0 +1,28 @@
+{
+  "name": "dsh-codeatlas",
+  "version": "0.1.0",
+  "description": "把代码仓的跨层链路（前台/后台/低码/数据表）变成可读的图、可查的工具和可推理的本体",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime"
+      ]
+    }
+  },
+  "engines": {
+    "dsh": ">=0.1.0-rc.6"
+  },
+  "license": "MIT"
+}

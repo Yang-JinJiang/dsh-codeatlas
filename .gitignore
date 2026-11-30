@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+*.egg-info/
+build/
+dist/
+
+# 工具产物（图谱是生成物，不入库）
+.codeatlas/
+*.codeatlas/
+
+# 测试过程中生成的目录
+tests/bigrepo/
+tests/bigout/
+tests/out/
+tests/out2/
+tests/demo*/
+tests/tmp_change/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 本地凭据与配置
+.env
+.env.local
+*.local.json
