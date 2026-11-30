@@ -26,6 +26,7 @@ from .model import (
     KIND_PAGE,
 )
 from .scanner import Repo, SourceFile
+from .jsconst import collect_constants, resolve_path_expr, url_exprs
 
 # fetch('...') / axios.get('...') / request({url: '...'})
 _REQ_PATTERNS = [
@@ -236,6 +237,24 @@ class FrontendParser:
                 if mm:
                     verb = mm.group(1).upper()
             found.append((m.start(), path, verb, "object-url"))
+
+        # 常量折叠：URL 由文件内常量拼出来的情况
+        consts = collect_constants(text)
+        if consts:
+            already = {offset for offset, _ in found}
+            for off, expr in url_exprs(text):
+                if off in already:
+                    continue
+                folded = resolve_path_expr(expr, consts)
+                if not folded:
+                    continue
+                obj = _enclosing_object(text, off)
+                verb = "GET"
+                if obj is not None:
+                    mm = _METHOD_KEY_RE.search(obj)
+                    if mm:
+                        verb = mm.group(1).upper()
+                found.append((off, folded, verb, "const-fold"))
 
         # 同一位置可能被多个正则命中（例如 axios.post(...) 同时命中通用 axios 规则），
         # 只保留能确定 method 的那条，除非它本身只是 GET 兜底。

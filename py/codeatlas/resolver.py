@@ -110,7 +110,7 @@ def resolve(
         graph.link(
             api_id, target, EDGE_HTTP_CALL, confidence=conf,
             attrs={"raw_path": ep.raw_path, "template": ep.template_path},
-            evidence=[Evidence(ep.file, ep.line, "frontend-request", ep.raw_path)],
+            evidence=[Evidence(ep.file, ep.line, ep.rule or "frontend-request", ep.raw_path)],
         )
         matched += 1
 

@@ -57,6 +57,54 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: python test_bypass.py
 
+      - name: 分层体检
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_fitness.py
+
+      - name: 常量折叠（企业前端写法）
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_const.py
+
+      - name: 缓存复用（防性能退化）
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_cache.py
+
+      - name: 低代码运行时引用
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_lowcode_stub.py
+
+      - name: 跨仓合并
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_join.py
+
+      - name: 运行时信号与覆盖率
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_runtime.py
+
+      - name: Go 服务
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_go.py
+
+      - name: Python 后端
+        working-directory: tests
+        env:
+          PYTHONIOENCODING: utf-8
+        run: python test_python.py
+
       - name: 企业形态（前缀、路由、门禁）
         working-directory: tests
         env:

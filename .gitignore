@@ -19,6 +19,14 @@ tests/out/
 tests/out2/
 tests/demo*/
 tests/tmp_change/
+tests/tmp_cache/
+tests/tmp_const/
+tests/tmp_ent/
+tests/tmp_go/
+tests/tmp_join/
+tests/tmp_py/
+tests/tmp_runtime/
+tests/tmp_stub/
 
 # 编辑器 / 系统
 .vscode/

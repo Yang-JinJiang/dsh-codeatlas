@@ -32,6 +32,7 @@ import os
 import subprocess
 from collections import defaultdict
 
+from .fitness import layer_violations
 from .model import (
     EDGE_CALLS,
     EDGE_CONTAINS,
@@ -110,23 +111,10 @@ def load_snapshot(path_or_label: str, root: str, out_dir: str | None = None) -> 
 
 
 def graph_from_dict(data: dict) -> Graph:
-    from .model import Edge, Evidence, Node
+    """兼容旧调用点。实现在 model.py，图的反序列化属于模型的职责。"""
+    from .model import graph_from_dict as _impl
 
-    g = Graph()
-    for n in data.get("nodes", []):
-        g.add_node(Node(
-            id=n["id"], kind=n["kind"], name=n["name"], file=n.get("file", ""),
-            line=n.get("line", 0), attrs=n.get("attrs", {}),
-            evidence=[Evidence(**e) for e in n.get("evidence", [])],
-        ))
-    for e in data.get("edges", []):
-        g.add_edge(Edge(
-            src=e["src"], dst=e["dst"], kind=e["kind"],
-            confidence=e.get("confidence", 1.0), attrs=e.get("attrs", {}),
-            evidence=[Evidence(**ev) for ev in e.get("evidence", [])],
-        ))
-    g.unresolved = data.get("unresolved", [])
-    return g
+    return _impl(data)
 
 
 # ---------------------------------------------------------------- git 基线
@@ -586,14 +574,31 @@ def _looks_write(name: str) -> bool:
     return any(h in low for h in _WRITE_HINT)
 
 
-def assess_risk(diff: dict, chains: dict, cur: Graph, base: Graph) -> list[dict]:
+def assess_risk(diff: dict, chains: dict, cur: Graph, base: Graph,
+                runtime: dict | None = None) -> list[dict]:
     """把 diff 里值得警惕的模式挑出来。
 
     规则都不猜——每条都基于具体的边或属性变化，并给出原因。
     需要 base 图是因为"绕过中间层"这类判定必须看跨版本的可达性变化。
+    runtime 是可选的运行时指标；没有就把风险判成与热度无关，而不是假设它不重要。
     """
     risks: list[dict] = []
     node_name = lambda nid: (cur.get(nid).name if cur.get(nid) else nid)  # noqa: E731
+
+    from .runtime import heat_level, runtime_for
+
+    runtime = runtime or {}
+
+    def heat_note(node) -> str:
+        """把热度写进说明。没有数据就不加这句，绝不假设。"""
+        level = heat_level(runtime_for(node, runtime))
+        if level == "hot":
+            return " 运行时数据表明这是高频接口，改动影响面大。"
+        if level == "warm":
+            return " 运行时数据表明这是常用接口。"
+        if level == "cold":
+            return " 运行时数据表明调用量很低，影响面有限。"
+        return ""
 
     # 1. 新增上游：一个已存在的接口/方法突然多了一个调用方
     for e in diff["edges"]["added"]:
@@ -607,7 +612,8 @@ def assess_risk(diff: dict, chains: dict, cur: Graph, base: Graph) -> list[dict]
                 "level": "high" if e.kind in (EDGE_WRITES, EDGE_LOWCODE_BIND) else "medium",
                 "why": f"新增调用方：{node_name(e.src)} → {dst.name}",
                 "detail": f"关系 {e.kind}，置信度 {e.confidence:.2f}。"
-                          f"如果 {dst.name} 是共享接口或共享表，其他业务路径的行为可能随之改变。",
+                          f"如果 {dst.name} 是共享接口或共享表，其他业务路径的行为可能随之改变。"
+                          + heat_note(dst),
                 "evidence": [ev.to_dict() for ev in e.evidence[:2]],
             })
 
@@ -723,6 +729,37 @@ def assess_risk(diff: dict, chains: dict, cur: Graph, base: Graph) -> list[dict]
                 "detail": "这类方法被删改时，需要确认所有上游都仍受保护。",
                 "evidence": [],
             })
+
+    previous = {item["why"] for item in layer_violations(base)}
+    for item in layer_violations(cur):
+        if item["why"] in previous:
+            continue
+        risks.append({
+            "level": "high",
+            "why": f"新增分层破坏：{item['why']}",
+            "detail": item["detail"],
+            "evidence": [{"file": item["file"], "line": item["line"], "rule": item["rule"]}],
+        })
+
+    # 跨仓调用断开：改了一个仓的接口，另一个仓的调用方会直接 404。
+    # git diff 永远看不到这个，因为两个仓是分开提交的。
+    for e in diff["edges"].get("removed", []):
+        cross = e.get("attrs", {}).get("crossRepo") if isinstance(e, dict) else (e.attrs or {}).get("crossRepo")
+        if not cross:
+            continue
+        src_id = e["src"] if isinstance(e, dict) else e.src
+        dst_id = e["dst"] if isinstance(e, dict) else e.dst
+        raw_ev = e.get("evidence", []) if isinstance(e, dict) else e.evidence
+        risks.append({
+            "level": "high",
+            "why": f"跨仓调用断开：{node_name(src_id)} → {node_name(dst_id)}",
+            "detail": "这条边连的是另一个仓的接口。对方仓的调用方不会在本次提交里出现，"
+                      "上线顺序不对就会 404。确认对端是否同步改或保持兼容。",
+            "evidence": [
+                ev if isinstance(ev, dict) else ev.to_dict()
+                for ev in (raw_ev or [])[:2]
+            ],
+        })
 
     seen: set[str] = set()
     uniq: list[dict] = []

@@ -406,9 +406,13 @@ def parse_lowcode(repo: Repo, graph: Graph) -> dict:
     used: dict[str, int] = {}
     files_seen = 0
     pending: list[dict] = []
+    stubs = 0
     for sf in repo.by_lang("json"):
         if "/node_modules/" in f"/{sf.rel}" or sf.size > 4_000_000:
             continue
+        # 存根引用独立判断：不管这个文件有没有被适配器认领，
+        # "只有 id 没有内容"这件事本身就该被记录下来。
+        stubs += _emit_stub_refs(graph, sf, "stub-scan")
         hit = None
         for a in explicit:
             if a.detect(sf.rel, sf.text):
@@ -432,8 +436,47 @@ def parse_lowcode(repo: Repo, graph: Graph) -> dict:
         "files_recognized": files_seen,
         "by_adapter": used,
         "pending_api_bindings": pending,
+        "stub_refs": stubs,
         "note": "" if explicit else "尚未配置平台描述文件，当前仅按键名启发式识别，结果不完整",
     }
+
+
+# 流程引擎把规则存在数据库里时，导出文件只剩下引用。
+# 这些键名说明"这里本来应该有内容，但导出时没带出来"。
+_STUB_HINT = re.compile(
+    r'"(\w*(?:refId|ruleId|formId|flowId|processId|definitionId|modelId|'
+    r'bpmnKey|deployId|versionId)\w*)"\s*:\s*"([^"]{1,80})"',
+    re.I,
+)
+
+
+def _emit_stub_refs(graph: Graph, sf, adapter: str) -> int:
+    """把"只有 id 没有内容"的低码引用标出来。
+
+    企业低码平台的导出经常是这样：{ "ruleId": "R_10023" }，
+    真正的判断逻辑在库里。工具不该把它当成解析失败，也不该假装理解它。
+    正确做法是显式记成一个存根节点，并说明"逻辑不在这里"。
+    """
+    count = 0
+    for m in _STUB_HINT.finditer(sf.text):
+        key, value = m.group(1), m.group(2)
+        if not value or value == "null":
+            continue
+        node_id = f"lowcode_stub:{sf.rel}::{key}={value}"
+        graph.ensure(
+            node_id, KIND_LOWCODE_FLOW, f"{key}={value}",
+            file=sf.rel, line=sf.line_of(m.start()),
+            attrs={"platform": adapter, "stub": True, "refKey": key, "refValue": value},
+        )
+        graph.unresolved.append({
+            "src": sf.rel,
+            "dst": f"{key}={value}",
+            "kind": "lowcode_stub",
+            "reason": "这是运行时引用，规则内容不在导出文件里（在平台数据库或引擎中）",
+            "evidence": [{"file": sf.rel, "line": sf.line_of(m.start()), "rule": "lowcode-stub"}],
+        })
+        count += 1
+    return count
 
 
 def _emit_entity(graph: Graph, ent: LowcodeEntity, adapter: str, pending: list[dict]) -> None:

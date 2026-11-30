@@ -131,6 +131,17 @@ python -m codeatlas change   /path/to/repo --base-snapshot before --json
 python -m codeatlas gate    /path/to/repo --base-snapshot before
 ```
 
+跨仓：
+
+```sh
+python -m codeatlas build repo-a -o out-a
+python -m codeatlas build repo-b -o out-b
+python -m codeatlas join  out-a out-b -o merged
+```
+
+只在两边都明确声明了同一路径时才连（A 的 Feign 声明了某接口，B 的 Controller 暴露了它）。
+跨仓边在图上用紫色虚线标出，变更报告会把「跨仓调用断开」标成高风险。
+
 仓库根可以放 `codeatlas.json`：
 
 ```json

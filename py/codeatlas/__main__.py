@@ -107,6 +107,17 @@ def main(argv: list[str] | None = None) -> int:
     gate.add_argument("--max-high", type=int, default=0)
     gate.add_argument("-o", "--out", default=None)
 
+    doc = sub.add_parser("doctor", help="架构体检：分层破坏和没人调用的接口")
+    doc.add_argument("repo")
+    doc.add_argument("-o", "--out", default=None)
+
+    ob = sub.add_parser("onboard", help="打印入职导读，接手仓库时先看这个")
+    ob.add_argument("repo")
+
+    jn = sub.add_parser("join", help="把多个仓的图合并成跨仓链路图")
+    jn.add_argument("outs", nargs="+", help="各个仓的 build 输出目录")
+    jn.add_argument("-o", "--out", required=True)
+
     args = ap.parse_args(argv)
 
     if args.cmd in ("build", "open"):
@@ -119,6 +130,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"图数据 {paths['graph']}")
         print(f"本体   {paths['ontology']} / {paths['turtle']}")
         print(f"链路   {paths['flows']}")
+        print(f"导读   {paths['onboard']}")
         if args.cmd == "open":
             webbrowser.open("file://" + paths["html"].replace("\\", "/"))
         if getattr(args, "json", False):
@@ -220,6 +232,52 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "gate":
         return _cmd_gate(args)
+
+    if args.cmd == "doctor":
+        from .fitness import render_doctor
+        from .scale import overview_numbers
+
+        root = os.path.abspath(args.repo)
+        graph = _load_or_build(root)
+        text = render_doctor(graph, overview_numbers(graph))
+        print(text)
+        out = args.out or os.path.join(root, ".codeatlas")
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, "doctor.md"), "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        return 0
+
+    if args.cmd == "onboard":
+        from .onboard import render_onboard
+        from .scale import overview_numbers
+        from .tour import build_tour
+
+        root = os.path.abspath(args.repo)
+        graph = _load_or_build(root)
+        print(render_onboard(
+            graph, overview_numbers(graph), build_tour(graph),
+            os.path.basename(root),
+        ))
+        return 0
+
+    if args.cmd == "join":
+        from .join import join_paths
+
+        try:
+            result = join_paths(args.outs, args.out)
+        except (FileNotFoundError, ValueError) as exc:
+            print(f"合并失败：{exc}")
+            return 1
+        stats = result["stats"]
+        print(f"合并 {len(stats['repos'])} 个仓")
+        for repo in stats["repos"]:
+            print(f"  {repo['label']}: 节点 {repo['nodes']} · 边 {repo['edges']}"
+                  f" · 接口 {repo['routes']} · 出站请求 {repo['outbound']}")
+        print(f"跨仓连接：{stats['cross_links']}")
+        if stats["unlinked_calls"]:
+            print(f"没有找到对端的请求：{stats['unlinked_calls']}（对端可能不在这次合并的仓里）")
+        print(f"\nHTML  {result['paths']['html']}")
+        return 0
 
     if args.cmd == "change":
         return _cmd_change(args)
@@ -338,7 +396,9 @@ def _cmd_change(args) -> int:
 
     diff = d
     chains = change.compare_chains(base_graph, cur, sources[:200])
-    risks = change.assess_risk(diff, chains, cur, base_graph)
+    from .runtime import load_runtime
+
+    risks = change.assess_risk(diff, chains, cur, base_graph, load_runtime(root))
     report = change.render_report(diff, chains, risks, sources, cur, base_label)
 
     if args.json:

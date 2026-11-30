@@ -282,6 +282,9 @@ def narrate(graph: Graph, target: str, max_entries: int = 3) -> str:
             loc = f"`{s['file']}:{s['line']}`" if s["file"] else ""
             conf = f" 置信度 {s['confidence']:.2f}"
             lines.append(f"{i}. **{s['from']}** --{s['edge']}--> **{s['to']}**  {loc}{conf}")
+            dst = graph.get(s["to_id"])
+            if dst is not None and dst.attrs.get("auth"):
+                lines.append(f"   - 权限：`{dst.attrs['auth']}`")
             if s["note"]:
                 lines.append(f"   - 依据：{s['note']}（规则 {s['rule']}）")
             if s["branch_total"]:
@@ -301,6 +304,27 @@ def narrate(graph: Graph, target: str, max_entries: int = 3) -> str:
         if len(imp) > 20:
             lines.append(f"- 另有 {len(imp) - 20} 个未列出")
         lines.append("")
+
+    lines.append("## 交给人看的说明")
+    lines.append("")
+    lines.append("写进 PR 或回复时用这几行，不要另起一套说法：")
+    lines.append("")
+    if node.file:
+        lines.append(f"- 位置：`{node.file}:{node.line}`")
+    if steps:
+        lines.append(f"- 主干终点：{steps[-1]['to']}（{steps[-1]['edge']}）")
+    if imp:
+        names = []
+        for item_id in imp[:5]:
+            upstream = graph.get(item_id)
+            if upstream is not None:
+                names.append(upstream.name)
+        if names:
+            lines.append("- 上游：" + "、".join(names))
+    if node.attrs.get("auth"):
+        lines.append(f"- 权限：`{node.attrs['auth']}`")
+    lines.append("- 改完调用 codeatlas_change，高风险项逐条写结论")
+    lines.append("")
 
     return "\n".join(lines)
 

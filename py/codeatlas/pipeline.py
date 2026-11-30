@@ -11,7 +11,12 @@ import time
 from dataclasses import dataclass, field
 
 from . import lowcode, ontology, tour, view
+from .onboard import render_onboard
+from .fitness import layer_violations
 from .frontend import FrontendParser
+from .golang import GoParser
+from .pybackend import PythonParser
+from .runtime import coverage_by_file, heat_level, load_runtime, runtime_for
 from .java import JavaParser, parse_mybatis_xml
 from .model import Graph
 from .resolver import resolve
@@ -20,7 +25,7 @@ from .scanner import Repo
 from .scale import choose_zoom, overview_numbers
 
 # 解析逻辑变化时必须递增，否则旧缓存会被误用。
-PARSER_VERSION = 4
+PARSER_VERSION = 8
 
 
 @dataclass
@@ -42,6 +47,7 @@ class BuildResult:
             f" / 低码 {s['nodes_by_kind'].get('lowcode_form', 0) + s['nodes_by_kind'].get('lowcode_flow', 0)}",
             f"链路匹配：前端 {m.get('frontend_matched', 0)}/{m.get('frontend_endpoints', 0)}"
             f" · 低码 {m.get('lowcode_matched', 0)}/{m.get('lowcode_actions', 0)}",
+            f"分层破坏：{m.get('layer_violations', 0)}",
         ]
         if m.get("lowcode_note"):
             lines.append(f"低码：{m['lowcode_note']}")
@@ -91,6 +97,14 @@ def build(root: str, out_dir: str | None = None, ignores: set[str] | None = None
     fp.parse()
     fp.endpoints.extend(getattr(jp, "outbound", []) or [])
 
+    # Go 服务：handler 注册的路由也进匹配表，供前端和跨服务调用对上
+    gp = GoParser(repo, graph)
+    fp.endpoints.extend(gp.parse() or [])
+
+    # Python 后端：FastAPI / Flask / Django
+    pybackend_parser = PythonParser(repo, graph)
+    fp.endpoints.extend(pybackend_parser.parse() or [])
+
     lc_stats = lowcode.parse_lowcode(repo, graph)
     rs = resolve(
         repo, graph, fp.endpoints,
@@ -110,6 +124,10 @@ def build(root: str, out_dir: str | None = None, ignores: set[str] | None = None
         "lowcode_files": lc_stats.get("files_recognized", 0),
         "api_prefixes": prefixes,
         "config_error": cfg.get("_error", ""),
+        "repoName": os.path.basename(os.path.abspath(root)),
+        "layer_violations": len(layer_violations(graph)),
+        "has_runtime": bool(load_runtime(root)),
+        "coverage_files": len(coverage_by_file(root)),
     }
     # 未解析列表里去掉"待匹配"的内部条目，保持对外干净
     graph.unresolved = [u for u in graph.unresolved if "_pending_api" not in u]
@@ -119,6 +137,7 @@ def build(root: str, out_dir: str | None = None, ignores: set[str] | None = None
 def write_outputs(result: BuildResult, out_dir: str, repo_name: str = "repo") -> dict:
     os.makedirs(out_dir, exist_ok=True)
     g = result.graph
+    g_root = result.root
     paths: dict[str, str] = {}
 
     p = os.path.join(out_dir, "graph.json")
@@ -145,6 +164,15 @@ def write_outputs(result: BuildResult, out_dir: str, repo_name: str = "repo") ->
     _write(p, json.dumps(tour_payload, ensure_ascii=False, indent=2))
     paths["tour"] = p
 
+    p = os.path.join(out_dir, "onboard.md")
+    _write(p, render_onboard(g, overview, tour_payload, repo_name))
+    paths["onboard"] = p
+
+    from .fitness import render_doctor
+    p = os.path.join(out_dir, "doctor.md")
+    _write(p, render_doctor(g, overview))
+    paths["doctor"] = p
+
     p = os.path.join(out_dir, "ontology.jsonld")
     _write(p, json.dumps(ontology.build_ontology(g, repo_name), ensure_ascii=False, indent=2))
     paths["ontology"] = p
@@ -167,7 +195,24 @@ def write_outputs(result: BuildResult, out_dir: str, repo_name: str = "repo") ->
                 change_payload = _change_overlay(json.load(fh))
         except (OSError, json.JSONDecodeError):
             change_payload = None
-    if change_payload:
+
+    # 运行时热度：有数据才注入，没数据时视图不显示任何热度标记
+    runtime = load_runtime(g_root)
+    heat: dict = {}
+    if runtime:
+        for node in g.nodes.values():
+            metrics = runtime_for(node, runtime)
+            if not metrics:
+                continue
+            level = heat_level(metrics)
+            if level == "unknown":
+                continue
+            heat[node.id] = {"level": level, **{k: v for k, v in metrics.items()
+                                               if isinstance(v, (str, int, float))}}
+    if heat:
+        scale_payload["runtime"] = heat
+
+    if change_payload or heat:
         p = os.path.join(out_dir, "index.html")
         _write(p, view.to_html(
             g,
@@ -279,23 +324,41 @@ def is_stale(root: str, cache_file: str) -> bool:
     """缓存是否失效：版本不符，或比源码旧。
 
     只抽查源码文件，避免每次全量 stat 的成本太高。
+
+    两个坑都踩过：
+
+    1. 版本号写在 meta.json 里，不在 graph.json 里。之前读 graph.json 找它，
+       导致缓存永远判过期，每次 trace 都白重建一遍图（实测慢 5 秒）。
+    2. exts 里不能含 .json 和 .js 的产物目录。低码配置算源码，
+       但 .codeatlas/out/dist 下的 json 不算。
     """
     if not os.path.isfile(cache_file):
         return True
     try:
         cache_mtime = os.path.getmtime(cache_file)
-        with open(cache_file, "r", encoding="utf-8") as fh:
-            head = fh.read(400)
-    except (OSError, UnicodeDecodeError):
+    except OSError:
         return True
-    if f'"parser_version": {PARSER_VERSION}' not in head:
+
+    meta_file = os.path.join(os.path.dirname(cache_file), "meta.json")
+    try:
+        with open(meta_file, "r", encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except (OSError, json.JSONDecodeError):
         return True
-    exts = (".java", ".kt", ".vue", ".ts", ".js", ".tsx", ".jsx", ".xml", ".json")
+    if meta.get("parser_version") != PARSER_VERSION:
+        return True
+
+    exts = (".java", ".kt", ".vue", ".ts", ".tsx", ".jsx", ".xml", ".js")
+    skip_dirs = {"node_modules", ".git", "target", "dist", "build",
+                 ".codeatlas", "out", "out2", "bigout", "snapshots", "coverage"}
     checked = 0
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in ("node_modules", ".git", "target", "dist", "build", ".codeatlas")]
+        dirnames[:] = [d for d in dirnames if d not in skip_dirs]
         for fn in filenames:
-            if not fn.endswith(exts):
+            if fn.endswith(".json"):
+                if not _json_relevant(dirpath, root):
+                    continue
+            elif not fn.endswith(exts):
                 continue
             checked += 1
             try:
@@ -306,6 +369,17 @@ def is_stale(root: str, cache_file: str) -> bool:
             if checked > 4000:
                 return False
     return False
+
+
+def _json_relevant(dirpath: str, root: str) -> bool:
+    """只有低码配置和 codeatlas.json 参与新鲜度判断。
+
+    普通的 package.json、tsconfig 每天都在变，算进来只会让缓存频繁失效。
+    """
+    rel = os.path.relpath(dirpath, root).replace("\\", "/")
+    if rel.startswith(".codeatlas"):
+        return False
+    return "lowcode" in rel.lower() or os.path.isfile(os.path.join(dirpath, "codeatlas.json"))
 
 
 def load_cached(root: str) -> tuple[Graph | None, dict]:

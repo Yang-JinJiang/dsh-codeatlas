@@ -106,6 +106,24 @@ class Edge:
         }
 
 
+def graph_from_dict(data: dict) -> Graph:
+    g = Graph()
+    for n in data.get("nodes", []):
+        g.add_node(Node(
+            id=n["id"], kind=n["kind"], name=n["name"], file=n.get("file", ""),
+            line=n.get("line", 0), attrs=n.get("attrs", {}),
+            evidence=[Evidence(**e) for e in n.get("evidence", [])],
+        ))
+    for e in data.get("edges", []):
+        g.add_edge(Edge(
+            src=e["src"], dst=e["dst"], kind=e["kind"],
+            confidence=e.get("confidence", 1.0), attrs=e.get("attrs", {}),
+            evidence=[Evidence(**ev) for ev in e.get("evidence", [])],
+        ))
+    g.unresolved = data.get("unresolved", [])
+    return g
+
+
 class Graph:
     """可增量构建的图。重名节点自动去重，边按 (src,dst,kind) 去重。"""
 
@@ -113,6 +131,24 @@ class Graph:
         self.nodes: dict[str, Node] = {}
         self.edges: dict[tuple[str, str, str], Edge] = {}
         self.unresolved: list[dict] = []
+        # 邻接索引。企业仓库几千节点、上万条边时，
+        # out_edges/in_edges 每次全表扫描会让 trace 和 change 变成分钟级。
+        # 用一个惰性重建的缓存：写入时置脏，查询时按需重建一次。
+        self._out: dict[str, list[Edge]] | None = None
+        self._in: dict[str, list[Edge]] | None = None
+
+    def _invalidate(self) -> None:
+        self._out = None
+        self._in = None
+
+    def _build_index(self) -> None:
+        out: dict[str, list[Edge]] = {}
+        inc: dict[str, list[Edge]] = {}
+        for e in self.edges.values():
+            out.setdefault(e.src, []).append(e)
+            inc.setdefault(e.dst, []).append(e)
+        self._out = out
+        self._in = inc
 
     # -- nodes ------------------------------------------------------------
     def add_node(self, node: Node) -> Node:
@@ -156,6 +192,7 @@ class Graph:
         exist = self.edges.get(key)
         if exist is None:
             self.edges[key] = edge
+            self._invalidate()
             return True
         # 同一条边多次命中：取更高置信度，证据累加（最多保留 8 条）
         exist.confidence = max(exist.confidence, edge.confidence)
@@ -171,12 +208,22 @@ class Graph:
 
     # -- queries ----------------------------------------------------------
     def out_edges(self, node_id: str, kinds: Iterable[str] | None = None) -> list[Edge]:
-        ks = set(kinds) if kinds else None
-        return [e for e in self.edges.values() if e.src == node_id and (ks is None or e.kind in ks)]
+        if self._out is None:
+            self._build_index()
+        entries = self._out.get(node_id, [])  # type: ignore[union-attr]
+        if not kinds:
+            return list(entries)
+        ks = set(kinds)
+        return [e for e in entries if e.kind in ks]
 
     def in_edges(self, node_id: str, kinds: Iterable[str] | None = None) -> list[Edge]:
-        ks = set(kinds) if kinds else None
-        return [e for e in self.edges.values() if e.dst == node_id and (ks is None or e.kind in ks)]
+        if self._in is None:
+            self._build_index()
+        entries = self._in.get(node_id, [])  # type: ignore[union-attr]
+        if not kinds:
+            return list(entries)
+        ks = set(kinds)
+        return [e for e in entries if e.kind in ks]
 
     def find_by_name(self, needle: str, kinds: Iterable[str] | None = None) -> list[Node]:
         low = needle.lower()

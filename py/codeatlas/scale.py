@@ -209,6 +209,16 @@ def overview_numbers(graph: Graph) -> dict:
     )
     total_edges = sum(1 for e in graph.edges.values() if e.kind != EDGE_CONTAINS)
 
+    # 分层破坏是"能不能安全改动"的关键信号，放在结论里而不是藏在 doctor 里
+    from .fitness import layer_violations
+    violations = len(layer_violations(graph))
+
+    # 未解析项要分开看：
+    #   stub      低码运行时引用，本来就不在仓库里，不是缺陷
+    #   actionable 真的应该有却解析不到的，这才是待办
+    stub_items = [u for u in graph.unresolved if u.get("kind") == "lowcode_stub"]
+    actionable = len(graph.unresolved) - len(stub_items)
+
     return {
         "routes": routes,
         "pages": pages,
@@ -216,13 +226,19 @@ def overview_numbers(graph: Graph) -> dict:
         "tables": tables,
         "routes_to_table": reachable,
         "routes_checked": checked,
-        "unresolved": unresolved,
+        "unresolved": len(graph.unresolved),
+        "unresolved_actionable": actionable,
+        "unresolved_stub": len(stub_items),
+        "layer_violations": violations,
         "evidence_ratio": round(evidence_backed / total_edges, 2) if total_edges else 0.0,
-        "sentence": _sentence(routes, pages, lowcode, tables, reachable, checked, unresolved),
+        "sentence": _sentence(
+            routes, pages, lowcode, tables, reachable, checked, actionable, violations,
+        ),
     }
 
 
-def _sentence(routes, pages, lowcode, tables, reachable, checked, unresolved) -> str:
+def _sentence(routes, pages, lowcode, tables, reachable, checked, unresolved,
+              violations: int = 0) -> str:
     bits = []
     if pages:
         bits.append(f"{pages} 个页面")
@@ -243,6 +259,8 @@ def _sentence(routes, pages, lowcode, tables, reachable, checked, unresolved) ->
             tail = f"{checked} 个接口里有 {reachable} 个能走到表，其余可能只做计算或调外部服务"
     else:
         tail = "没有可追踪的接口"
+    if violations:
+        tail += f"；有 {violations} 处控制器直接调用数据层"
     if unresolved:
         tail += f"；另有 {unresolved} 处无法确定，需人工确认"
     return f"{head}。{tail}。"

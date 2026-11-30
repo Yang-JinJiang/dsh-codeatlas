@@ -191,6 +191,7 @@ class JavaClass:
     field_anns: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     methods: list[JavaMethod] = field(default_factory=list)
     extends: str = ""
+    extends_arg: str = ""
     implements: list[str] = field(default_factory=list)
     ctors: list[list[tuple[str, str]]] = field(default_factory=list)
     src: str = ""      # 源文件全文，用于把方法体内的偏移换算成行号
@@ -230,6 +231,7 @@ class JavaParser:
         self._emit_injections()
         self.context_prefix = self._context_prefix()
         self._emit_routes()
+        self._synthesize_base_mapper()
         self._emit_call_edges()
         self._emit_sql_edges()
         self.outbound = self._emit_feign()
@@ -258,6 +260,9 @@ class JavaParser:
             ext = re.search(r"\bextends\s+(" + _TYPE + r")", mask[m.end(): body_start])
             if ext:
                 cls.extends = simple_type(ext.group(1))
+                generic = re.search(r"<\s*([A-Za-z_][\w.]*)", ext.group(1))
+                if generic:
+                    cls.extends_arg = simple_type(generic.group(1))
             impl = re.search(r"\bimplements\s+([^{]+?)(?:\{|$)", mask[m.end(): body_start])
             if impl:
                 cls.implements = [
@@ -473,6 +478,8 @@ class JavaParser:
         for cls in self.classes.values():
             if cls.has_ann("RestController", "Controller"):
                 kind = KIND_CONTROLLER
+            elif cls.extends in ("BaseMapper", "JpaRepository", "CrudRepository"):
+                kind = KIND_MAPPER
             elif cls.has_ann("Mapper") or cls.kind == "interface" and any(
                 m.ann(n) for m in cls.methods for n in ("Select", "Insert", "Update", "Delete")
             ):
@@ -697,10 +704,90 @@ class JavaParser:
                         f"两份定义会合并成一个节点，diff 可能漏掉其中一个",
                         evidence=[{"file": cls.file, "line": m.line, "rule": "duplicate-method"}],
                     )
-                self.graph.ensure(
+                node = self.graph.ensure(
                     m.id, KIND_METHOD, f"{cls.name}.{m.name}",
                     file=cls.file, line=m.line,
                     attrs={"owner": cls.fqn, "returns": m.return_type},
+                )
+                _attach_auth(node, m)
+                if m.ann("Scheduled") is not None:
+                    job_id = f"job:{cls.fqn}#{m.name}"
+                    self.graph.ensure(
+                        job_id, "job", f"定时 {cls.name}.{m.name}",
+                        file=cls.file, line=m.line,
+                        attrs={"owner": cls.fqn},
+                    )
+                    self.graph.link(
+                        job_id, m.id, EDGE_ROUTE_HANDLER, confidence=CONF_EXACT,
+                        evidence=[Evidence(cls.file, m.line, "@Scheduled", m.name)],
+                    )
+
+    def _synthesize_base_mapper(self) -> None:
+        """ORM 基类上的方法经常不写在源码里，但业务代码天天在调。
+
+        BaseMapper 是 MyBatis-Plus，JpaRepository / CrudRepository 是 Spring Data。
+        这些边标成启发式：表名来自实体注解或类名，不是 SQL 原文。
+        """
+        families = {
+            "BaseMapper": ("mybatis-plus", (
+                ("selectById", EDGE_READS, 1),
+                ("selectList", EDGE_READS, 1),
+                ("insert", EDGE_WRITES, 1),
+                ("updateById", EDGE_WRITES, 1),
+                ("deleteById", EDGE_WRITES, 1),
+            )),
+            "JpaRepository": ("spring-data", (
+                ("findById", EDGE_READS, 1),
+                ("save", EDGE_WRITES, 1),
+                ("deleteById", EDGE_WRITES, 1),
+            )),
+            "CrudRepository": ("spring-data", (
+                ("findById", EDGE_READS, 1),
+                ("save", EDGE_WRITES, 1),
+                ("deleteById", EDGE_WRITES, 1),
+            )),
+        }
+        for cls in self.classes.values():
+            spec = families.get(cls.extends)
+            if spec is None or not cls.extends_arg:
+                continue
+            source, standard = spec
+            prefer = cls.fqn.rsplit(".", 1)[0] if "." in cls.fqn else ""
+            entity_fqn = self.resolve_type(cls.extends_arg, prefer)
+            table = ""
+            if entity_fqn:
+                ent = self.graph.get(f"java:Type:{entity_fqn}")
+                if ent is not None:
+                    table = str(ent.attrs.get("table") or "")
+            if not table:
+                table = _snake(cls.extends_arg)
+            t_id = f"table:{table}"
+            self.graph.ensure(t_id, KIND_TABLE, table, attrs={"source": source})
+            for name, kind, arity in standard:
+                if any(m.name == name and len(m.params) == arity for m in cls.methods):
+                    continue
+                method = JavaMethod(
+                    name=name,
+                    params=[("Object", "entity")] * arity,
+                    return_type="Object",
+                    annotations=[],
+                    body="",
+                    line=cls.line,
+                    owner=cls,
+                )
+                cls.methods.append(method)
+                node = self.graph.ensure(
+                    method.id, KIND_METHOD, f"{cls.name}.{name}",
+                    file=cls.file, line=cls.line,
+                    attrs={"owner": cls.fqn, "returns": "Object", "synthetic": cls.extends},
+                )
+                _attach_auth(node, method)
+                self.graph.link(
+                    method.id, t_id, kind, confidence=CONF_HEURISTIC,
+                    evidence=[Evidence(
+                        cls.file, cls.line, source,
+                        f"{name} 继承自 {cls.extends}<{cls.extends_arg}>",
+                    )],
                 )
 
     def _emit_call_edges(self) -> None:
@@ -843,6 +930,16 @@ def _N(node_id: str, kind: str, name: str):
 def sf_line(file: str, base_line: int, offset: int) -> int:
     """方法体内偏移 -> 文件行号（方法体从 base_line 起，粗略但够用）。"""
     return base_line + offset // 40 + 1
+
+
+def _attach_auth(node, method: JavaMethod) -> None:
+    """把权限注解挂到方法节点上。链路里看不见权限，改接口时最容易漏。"""
+    for ann_name in ("PreAuthorize", "RolesAllowed", "Secured"):
+        value = method.ann(ann_name)
+        if value is None:
+            continue
+        node.attrs["auth"] = value.strip() or ann_name
+        return
 
 
 def _snake(name: str) -> str:

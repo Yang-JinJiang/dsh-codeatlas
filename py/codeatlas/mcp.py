@@ -159,6 +159,44 @@ class Server:
                 },
             },
             {
+                "name": "codeatlas_join",
+                "description": (
+                    "把多个仓的图合并成一张跨仓链路图。每个仓先各自 build，再传输出目录。"
+                    "只有在两边都明确声明了同一路径时才连边（比如 A 的 Feign 声明了某个接口，"
+                    "B 的 Controller 暴露了它），其余一律不猜。"
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "outs": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "各个仓的 build 输出目录",
+                        },
+                        "out": {"type": "string", "description": "合并结果写到哪"},
+                    },
+                    "required": ["outs", "out"],
+                    "additionalProperties": False,
+                },
+            },
+            {
+                "name": "codeatlas_onboard",
+                "description": (
+                    "接手陌生仓库时第一个调用的工具。返回入职导读：一句话结论、"
+                    "建议先看的那条链路、入口列表、谁在写表、还没确定的位置。"
+                    "不要先通读源码，先读这份导读，再用 codeatlas_trace 下钻。"
+                ),
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            },
+            {
+                "name": "codeatlas_doctor",
+                "description": (
+                    "架构体检。指出控制器直接调用 Mapper 这种分层破坏，以及没有任何页面或低代码调用的接口。"
+                    "改公共入口或准备重构之前调用。分层破坏必须在写代码前处理，不能留到联调。"
+                ),
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+            },
+            {
                 "name": "codeatlas_rebuild",
                 "description": "代码改动后重建图谱。修改完代码、需要最新链路时调用。",
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -211,6 +249,9 @@ class Server:
             "codeatlas_rebuild": self._rebuild,
             "codeatlas_snapshot": self._snapshot,
             "codeatlas_change": self._change,
+            "codeatlas_onboard": self._onboard,
+            "codeatlas_doctor": self._doctor,
+            "codeatlas_join": self._join,
         }.get(name)
         if fn is None:
             raise ValueError(f"未知工具：{name}")
@@ -290,7 +331,9 @@ class Server:
 
         diff = d0
         chains = change.compare_chains(base_graph, cur, sources[:200])
-        risks = change.assess_risk(diff, chains, cur, base_graph)
+        from .runtime import load_runtime
+
+        risks = change.assess_risk(diff, chains, cur, base_graph, load_runtime(root))
 
         if (args.get("format") or "markdown") == "json":
             return json.dumps({
@@ -331,10 +374,63 @@ class Server:
         for n in sorted(mods, key=lambda x: len(g.out_edges(x.id)), reverse=True)[:15]:
             lines.append(f"- {n.name}")
         lines.append("")
-        lines.append("## 下一步建议")
-        lines.append("- 用 codeatlas_trace 看具体接口的链路")
-        lines.append("- 用 codeatlas_unresolved 看哪些地方还没被解析")
+        lines.append("## 下一步")
+        lines.append("- 先调用 codeatlas_onboard，不要从目录树开始读")
+        lines.append("- 再调用 codeatlas_doctor，确认没有控制器直连数据层")
+        lines.append("- 然后用 codeatlas_trace 追一条真实链路到表")
         return "\n".join(lines)
+
+    def _join(self, args: dict) -> str:
+        from .join import join_paths
+
+        outs = args.get("outs") or []
+        out = str(args.get("out") or "")
+        if not isinstance(outs, list) or not outs or not out:
+            return "需要 outs（目录列表）和 out"
+        try:
+            result = join_paths([str(x) for x in outs], out)
+        except (FileNotFoundError, ValueError) as exc:
+            return f"合并失败：{exc}"
+        stats = result["stats"]
+        lines = [f"# 跨仓合并（{len(stats['repos'])} 个仓）", ""]
+        for repo in stats["repos"]:
+            lines.append(
+                f"- {repo['label']}：节点 {repo['nodes']}，边 {repo['edges']}，"
+                f"接口 {repo['routes']}，出站 {repo['outbound']}"
+            )
+        lines.append("")
+        lines.append(f"确定的跨仓连接：{stats['cross_links']}")
+        if stats["unlinked_calls"]:
+            lines.append(f"没有对端的请求：{stats['unlinked_calls']}（对端可能没参与这次合并）")
+        lines.append(f"产物：{result['paths']['html']}")
+        return "\n".join(lines)
+
+    def _onboard(self, _args: dict) -> str:
+        from .onboard import render_onboard
+        from .scale import overview_numbers
+        from .tour import build_tour
+
+        overview = overview_numbers(self.graph)
+        tour = build_tour(self.graph)
+        text = render_onboard(
+            self.graph, overview, tour, os.path.basename(self.repo),
+        )
+        return text + (
+            "\n## 下一步\n"
+            "- 对导读里的第一条链路调用 codeatlas_trace\n"
+            "- 调用 codeatlas_doctor 看分层有没有被绕过\n"
+        )
+
+    def _doctor(self, _args: dict) -> str:
+        from .fitness import render_doctor
+        from .scale import overview_numbers
+
+        text = render_doctor(self.graph, overview_numbers(self.graph))
+        return text + (
+            "\n## 下一步\n"
+            "- 有分层破坏时，先把调用挪回服务层，再改业务\n"
+            "- 没有调用方的接口，用 codeatlas_trace 确认是外部系统还是死接口\n"
+        )
 
     def _search(self, args: dict) -> str:
         q = str(args.get("query", "")).strip()

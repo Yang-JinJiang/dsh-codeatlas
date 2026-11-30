@@ -38,11 +38,17 @@ def main():
     w("backend/src/main/java/com/acme/web/OrderApi.java", """
 package com.acme.web;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.scheduling.annotation.Scheduled;
 @RestController
 @RequestMapping("/order")
 public class OrderApi {
+    @PreAuthorize("hasRole('ADMIN')")
     @GetMapping("/detail")
     public Object detail() { return null; }
+
+    @Scheduled(cron = "0 0 * * * ?")
+    public void sweep() {}
 }
 """)
     w("frontend/src/utils/request.js",
@@ -83,6 +89,76 @@ function load() { return getDetail() }
           "Vue 路由挂到了页面上", pages[0]["attrs"] if pages else None)
     files = [n["file"] for n in g["nodes"]]
     check(not any(f.startswith("generated/") for f in files), "ignore 生效，生成目录没进图")
+    detail = [n for n in g["nodes"] if n["name"] == "OrderApi.detail"]
+    check(detail and "ADMIN" in str(detail[0]["attrs"].get("auth", "")),
+          "权限注解挂到了方法上", detail[0]["attrs"] if detail else None)
+    jobs = [n for n in g["nodes"] if n["kind"] == "job"]
+    check(any("sweep" in n["name"] for n in jobs), "定时任务成为入口", [n["name"] for n in jobs])
+
+    w("backend/src/main/java/com/acme/web/Order.java", """
+package com.acme.web;
+import com.baomidou.mybatisplus.annotation.TableName;
+@TableName("t_order")
+public class Order {}
+""")
+    w("backend/src/main/java/com/acme/web/OrderPlusMapper.java", """
+package com.acme.web;
+import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+public interface OrderPlusMapper extends BaseMapper<Order> {}
+""")
+    w("backend/src/main/java/com/acme/web/OrderPlusService.java", """
+package com.acme.web;
+import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
+@Service
+public class OrderPlusService {
+    @Autowired
+    private OrderPlusMapper orderPlusMapper;
+    public Object load(Long id) { return orderPlusMapper.selectById(id); }
+}
+""")
+    p = subprocess.run(
+        [sys.executable, "-m", "codeatlas", "build", WORK, "-o", out],
+        capture_output=True, text=True, env=ENV, timeout=120, encoding="utf-8",
+    )
+    check(p.returncode == 0, "二次构建成功", p.stderr[-300:])
+    g = json.load(open(os.path.join(out, "graph.json"), encoding="utf-8"))
+    writes = [e for e in g["edges"] if e["kind"] == "reads" and e["dst"] == "table:t_order"
+              and "selectById" in e["src"]]
+    check(writes, "BaseMapper.selectById 连到了 t_order", [e["src"] for e in g["edges"] if "selectById" in e["src"]][:4])
+    calls = [e for e in g["edges"] if e["kind"] == "calls" and "selectById" in e["dst"]]
+    check(calls, "业务方法能调到未声明的 selectById")
+
+    w("backend/src/main/java/com/acme/web/OrderRepo.java", """
+package com.acme.web;
+import org.springframework.data.jpa.repository.JpaRepository;
+public interface OrderRepo extends JpaRepository<Order, Long> {}
+""")
+    w("backend/src/main/java/com/acme/web/BadController.java", """
+package com.acme.web;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.beans.factory.annotation.Autowired;
+@RestController
+public class BadController {
+    @Autowired
+    private OrderPlusMapper orderPlusMapper;
+    @GetMapping("/bad")
+    public Object bad(Long id) { return orderPlusMapper.selectById(id); }
+}
+""")
+    p = subprocess.run(
+        [sys.executable, "-m", "codeatlas", "build", WORK, "-o", out],
+        capture_output=True, text=True, env=ENV, timeout=120, encoding="utf-8",
+    )
+    check(p.returncode == 0, "三次构建成功", p.stderr[-300:])
+    g = json.load(open(os.path.join(out, "graph.json"), encoding="utf-8"))
+    saves = [e for e in g["edges"] if e["kind"] == "writes" and e["src"].endswith("OrderRepo#save/1")]
+    check(saves, "JpaRepository.save 连到了表", [e["src"] for e in g["edges"] if "OrderRepo" in e["src"]][:6])
+    doc = subprocess.run(
+        [sys.executable, "-m", "codeatlas", "doctor", WORK, "-o", out],
+        capture_output=True, text=True, env=ENV, timeout=120, encoding="utf-8",
+    )
+    check(doc.returncode == 0 and "直接调用了" in doc.stdout, "体检指出控制器直连 Mapper", doc.stdout[-400:])
 
     print("\n== 门禁 ==")
     snap = subprocess.run(

@@ -151,6 +151,8 @@ _TEMPLATE = r"""<!DOCTYPE html>
   .edge { stroke: #2b3240; fill: none; transition: stroke .15s, opacity .2s; }
   .edge.weak { stroke-dasharray: 5 4; }
   .edge.hl { stroke: var(--accent); stroke-width: 2.2; }
+  .edge.cross { stroke: #c47cf9; stroke-width: 1.9; stroke-dasharray: 7 4; }
+  .edge-label { font-size: 9px; fill: #c47cf9; }
   .edge.flow-active { stroke: #6ee7c6; stroke-width: 2.6; }
   .dimmed { opacity: .12; }
   .node { cursor: pointer; }
@@ -271,16 +273,17 @@ const SCALE = JSON.parse(document.getElementById('scale-data').textContent || 'n
 const TOUR = JSON.parse(document.getElementById('tour-data').textContent || 'null');
 const NODES = new Map(G.nodes.map(n => [n.id, n]));
 const VERDICT = SCALE && SCALE.overview ? SCALE.overview : null;
+const HEAT = SCALE && SCALE.runtime ? SCALE.runtime : null;
 
 const KIND_ZH = {
-  page:'页面', component:'组件', api_call:'前端请求', route:'接口',
+  page:'页面', component:'组件', api_call:'前端请求', route:'接口', job:'定时任务',
   controller:'控制器', method:'方法', service:'服务', mapper:'数据访问',
   table:'数据表', lowcode_form:'低码表单', lowcode_flow:'低码流程',
   lowcode_action:'低码动作', module:'模块', unknown:'未分类', repo:'仓库'
 };
 const KIND_COLOR = {
   page:'var(--k-page)', component:'var(--k-component)', api_call:'var(--k-api)',
-  route:'var(--k-route)', controller:'var(--k-handler)', method:'var(--k-handler)',
+  route:'var(--k-route)', job:'var(--k-lowcode)', controller:'var(--k-handler)', method:'var(--k-handler)',
   service:'var(--k-service)', mapper:'var(--k-data)', table:'var(--k-table)',
   lowcode_form:'var(--k-lowcode)', lowcode_flow:'var(--k-lowcode)',
   lowcode_action:'var(--k-lowcode)', module:'var(--k-module)', unknown:'#5a6377'
@@ -294,7 +297,7 @@ const KIND_SHAPE = {
 const LANES = [
   { key:'ui',      label:'界面',     kinds:['page','component'] },
   { key:'api',     label:'前端请求', kinds:['api_call'] },
-  { key:'http',    label:'接口',     kinds:['route'] },
+  { key:'http',    label:'接口',     kinds:['route','job'] },
   { key:'logic',   label:'业务逻辑', kinds:['controller','method','service'] },
   { key:'data',    label:'数据访问', kinds:['mapper'] },
   { key:'store',   label:'数据表',   kinds:['table'] },
@@ -449,7 +452,7 @@ function renderChangeBox() {
 /* ================= 列表 ================= */
 function nodesFor(t) {
   if (t === 'entry') return G.nodes.filter(n =>
-    ['page','route','lowcode_form','lowcode_flow'].includes(n.kind));
+    ['page','route','job','lowcode_form','lowcode_flow'].includes(n.kind));
   if (t === 'module') return G.nodes.filter(n => n.kind === 'module');
   if (t === 'table') return G.nodes.filter(n => n.kind === 'table');
   return [];
@@ -657,11 +660,16 @@ function renderGraph() {
     const x1 = a.x + 158, y1 = a.y + 14, x2 = b.x, y2 = b.y + 14;
     const mx = (x1 + x2) / 2;
     const isHl = sel && (e.src === sel || e.dst === sel);
+    const isCross = !!(e.attrs && e.attrs.crossRepo);
     const cls = 'edge' + (e.confidence < 0.8 ? ' weak' : '') + (isHl ? ' hl' : '')
+      + (isCross ? ' cross' : '')
       + (scope && !isHl ? ' dimmed' : '');
-    p.push(`<path class="${cls}" data-src="${esc(e.src)}" data-dst="${esc(e.dst)}"
+    const label = isCross
+      ? `<text class="edge-label" x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 4}">${esc(e.attrs.from || '')}→${esc(e.attrs.to || '')}</text>`
+      : '';
+    p.push(`${label}<path class="${cls}" data-src="${esc(e.src)}" data-dst="${esc(e.dst)}"
       d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}"
-      marker-end="url(#${isHl ? 'arhl' : 'ar'})"><title>${esc(e.kind)} ${e.confidence.toFixed(2)}</title></path>`);
+      marker-end="url(#${isHl ? 'arhl' : 'ar'})"><title>${esc(e.kind)} ${e.confidence.toFixed(2)}${isCross ? ' · 跨仓' : ''}</title></path>`);
   });
 
   // 节点
@@ -679,11 +687,16 @@ function renderGraph() {
     const rx = shape === 'pill' ? 14 : shape === 'square' ? 2 : shape === 'flat' ? 0 : 5;
     const dashKind = shape === 'dash' ? ' stroke-dasharray="5 3"' : '';
     const risk = cv && cv.risk ? ' ⚠' : '';
-    p.push(`<g class="node${isSel ? ' sel' : ''}${dim}" data-id="${esc(n.id)}">
+    // 热度：用背景填充深浅表达，不抢类别色和变更色的通道
+    const heat = HEAT && HEAT[n.id] ? HEAT[n.id].level : null;
+    let fill = isSel ? '#22303f' : '#171b24';
+    if (!isSel && heat === 'hot') fill = '#2c2438';
+    else if (!isSel && heat === 'cold') fill = '#14161c';
+    p.push(`<g class="node${isSel ? ' sel' : ''}${dim}${heat ? ' heat-' + heat : ''}" data-id="${esc(n.id)}">
       <rect x="${pt.x}" y="${pt.y}" width="158" height="30" rx="${rx}"
-        fill="${isSel ? '#22303f' : '#171b24'}" stroke="${stroke}" stroke-width="${isSel ? 2 : 1}"${dash}${dashKind}/>
+        fill="${fill}" stroke="${stroke}" stroke-width="${isSel ? 2 : 1}"${dash}${dashKind}/>
       <text x="${pt.x + 9}" y="${pt.y + 19}">${esc(trunc(prefix + labelOf(n), 21))}${risk}</text>
-      <title>${esc(n.name)} · ${KIND_ZH[n.kind] || n.kind}${n.file ? ' · ' + n.file + ':' + n.line : ''}</title>
+      <title>${esc(n.name)} · ${KIND_ZH[n.kind] || n.kind}${n.file ? ' · ' + n.file + ':' + n.line : ''}${heat ? ' · 热度 ' + heat : ''}</title>
     </g>`);
   });
 
@@ -820,6 +833,17 @@ function renderDetail() {
   }
 
   const attrs = Object.entries(n.attrs || {}).filter(([k, v]) => v !== '' && v != null);
+  const heat = HEAT && HEAT[n.id] ? HEAT[n.id] : null;
+  if (heat) {
+    const label = heat.level === 'hot' ? '高频' : heat.level === 'warm' ? '常用' : '低频';
+    const bits = [];
+    if (heat.calls != null) bits.push(`调用 ${heat.calls}`);
+    if (heat.errorRate != null) bits.push(`错误率 ${heat.errorRate}`);
+    if (heat.p95 != null) bits.push(`p95 ${heat.p95}ms`);
+    const color = heat.level === 'hot' ? 'var(--k-data)' : heat.level === 'cold' ? 'var(--dim)' : 'var(--k-service)';
+    html += `<div class="warn" style="border-color:#2f3a4d;background:#171c26;color:${color}">`
+      + `运行时：${label}${bits.length ? ' · ' + esc(bits.join('，')) : ''}</div>`;
+  }
   if (attrs.length) {
     html += `<h3>属性</h3>`;
     html += attrs.map(([k, v]) => `<span class="pill">${esc(k)}=${esc(v)}</span>`).join('');

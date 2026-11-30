@@ -28,6 +28,8 @@ LANG_EXT = {
     "xml": {".xml"},
     "json": {".json"},
     "config": {".yml", ".yaml", ".properties"},
+    "go": {".go"},
+    "python": {".py"},
 }
 
 
